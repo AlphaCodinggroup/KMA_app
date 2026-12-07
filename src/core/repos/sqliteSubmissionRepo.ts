@@ -194,11 +194,20 @@ function buildPayload(input: SaveDraftInput): SubmissionPayloadV1 {
 
 export type SubmittedSubmission = { id: string; confirmedAt: number }
 
-export type FailedSubmissionSummary = { id: string; title: string; lastError: string | null }
+export type FailedSubmissionSummary = {
+  id: string
+  title: string
+  lastError: string | null
+  /** Id de la auditoría en el backend (sólo V2 una vez creada). */
+  auditId: string | null
+  pipeline: SubmissionPipeline
+  serverStatus: string | null
+}
 
 export const sqliteSubmissionRepo: SubmissionRepo & {
   assignOwner(userId: string): Promise<void>
   listFailedSummaries(userId: string): Promise<FailedSubmissionSummary[]>
+  markServerStatus(id: SubmissionId, serverStatus: string): Promise<void>
   listSubmittedForRetention(): Promise<SubmittedSubmission[]>
   replaceAnswers(id: string, answers: Record<string, SubmissionAnswer>): Promise<void>
   listPendingWithFiles(status: SubmissionStatus): Promise<SubmissionSnapshot[]>
@@ -334,14 +343,38 @@ export const sqliteSubmissionRepo: SubmissionRepo & {
 
   /** Fallidas del usuario sin parsear el payload completo (sólo título y último error). */
   async listFailedSummaries(userId: string): Promise<FailedSubmissionSummary[]> {
-    const rows = await query<{ id: string; title: string | null; last_error: string | null }>(
-      `SELECT id, json_extract(payload_json, '$.draft.title') AS title, last_error
+    const rows = await query<{
+      id: string
+      title: string | null
+      last_error: string | null
+      audit_id: string | null
+      pipeline: string | null
+      server_status: string | null
+    }>(
+      `SELECT id, json_extract(payload_json, '$.draft.title') AS title, last_error,
+              audit_id, pipeline, server_status
          FROM submissions
         WHERE status = 'failed' AND user_id = ?
         ORDER BY created_at DESC`,
       [userId],
     )
-    return rows.map(r => ({ id: r.id, title: r.title ?? '', lastError: r.last_error }))
+    return rows.map(r => ({
+      id: r.id,
+      title: r.title ?? '',
+      lastError: r.last_error,
+      auditId: r.audit_id,
+      pipeline: r.pipeline === 'v2' ? 'v2' : 'v1',
+      serverStatus: r.server_status,
+    }))
+  },
+
+  /** Guarda sólo el estado del backend (sin tocar `server_version`), p. ej. `deleted` tras un GET. */
+  async markServerStatus(id: SubmissionId, serverStatus: string): Promise<void> {
+    await run(`UPDATE submissions SET server_status = ?, updated_at = ? WHERE id = ?`, [
+      serverStatus,
+      Date.now(),
+      id,
+    ])
   },
 
   /**

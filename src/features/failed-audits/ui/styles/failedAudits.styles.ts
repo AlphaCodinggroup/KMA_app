@@ -39,4 +39,21 @@ export const styles = StyleSheet.create({
   button: {
     marginTop: RFValue(10),
   },
+  // Borradas en el servidor: informativo, no error
+  infoBanner: {
+    backgroundColor: AppColors.InfoLight,
+    borderWidth: 1,
+    borderColor: AppColors.InfoBorder,
+  },
+  infoCard: {
+    backgroundColor: AppColors.InfoLight,
+    borderWidth: 1,
+    borderColor: AppColors.InfoBorder,
+  },
+  infoHeading: {
+    color: AppColors.InfoText,
+  },
+  groupGap: {
+    marginTop: RFValue(16),
+  },
 })

@@ -12,7 +12,7 @@ const DEFAULT_STATUS = 'draft_report_pending_review'
 
 /**
  * Submission local que todavía no terminó de llegar al backend, vista como auditoría
- * ("Pending sync" / "Failed"). Sus respuestas viven en la submission, no acá.
+ * ("Pending sync" / "Sync failed" / "Under review · edits not sent"). Sus respuestas viven en la submission, no acá.
  */
 function pendingToAudit(s: SubmissionSnapshot, facilityId: string): CompletedAudit {
   const flowVersion = s.version ? Number(s.version) : NaN
@@ -26,7 +26,7 @@ function pendingToAudit(s: SubmissionSnapshot, facilityId: string): CompletedAud
     status: s.serverStatus ?? DEFAULT_STATUS,
     version: s.serverVersion ?? 1,
     createdAt: new Date(s.createdAt).toISOString(),
-    syncState: s.status === 'failed' ? 'failed' : 'pending',
+    syncState: s.status === 'failed' ? 'failed' : s.status === 'locked' ? 'locked' : 'pending',
     localSubmissionId: s.id,
   }
 }
@@ -40,13 +40,14 @@ export async function listCompletedAudits(facilityId: string): Promise<Completed
   const userId = getCurrentUserId()
   if (!userId) return []
 
-  const [cached, queued, failed] = await Promise.all([
+  const [cached, queued, failed, locked] = await Promise.all([
     offlineAuditRepo.listByFacility(facilityId),
     sqliteSubmissionRepo.listByStatus('queued', userId),
     sqliteSubmissionRepo.listByStatus('failed', userId),
+    sqliteSubmissionRepo.listByStatus('locked', userId),
   ])
 
-  const pending = [...queued, ...failed]
+  const pending = [...queued, ...failed, ...locked]
     .filter(s => s.facilityId === facilityId)
     .map(s => pendingToAudit(s, facilityId))
 

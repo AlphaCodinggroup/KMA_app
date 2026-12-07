@@ -14,8 +14,11 @@ export type SubmissionId = string
  * - legacy: filas previas a la migración 4 sin item en outbox (no se muestran ni se borran).
  * - submitted: auditoría V2 enviada y confirmada por el backend (2xx del submit). Se conserva la
  *   fila (con `server_version`) para poder editarla después (E4); la limpieza llega con D4.
+ * - locked: el backend rechazó un delta (400) porque la auditoría ya está en revisión (el submit se
+ *   aplicó pero el teléfono no recibió el ack). Se conservan los datos locales sin enviar y sale
+ *   de la cola: no se reintenta.
  */
-export type SubmissionStatus = 'draft' | 'queued' | 'failed' | 'legacy' | 'submitted'
+export type SubmissionStatus = 'draft' | 'queued' | 'failed' | 'legacy' | 'submitted' | 'locked'
 
 /**
  * Pipeline de envío con el que nació la submission (se decide al crearla y no cambia):

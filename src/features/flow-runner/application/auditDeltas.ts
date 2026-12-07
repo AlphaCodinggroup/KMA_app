@@ -1,11 +1,18 @@
 import type { SubmissionAnswer } from '@entities/submission/model'
+import { isAuditDeleted, isAuditUnderReview } from '@entities/audit/lib/status'
 import { sqlitePhotoUploadRepo } from '@core/repos/sqlitePhotoUploadRepo'
 import { request } from '@core/http/http'
 import { sqliteSubmissionRepo } from '@core/repos/sqliteSubmissionRepo'
 import { sqliteOutboxRepo } from '@core/repos/sqliteOutboxRepo'
 import { triggerOutboxSync } from '@processes/sync/outboxTrigger'
+import { notifyFailedAuditsChanged } from '@processes/sync/failedAuditsSignal'
+import {
+  guardDeletedOnServer,
+  markAuditDeletedOnServer,
+} from '@processes/sync/auditDeletedOnServer'
 import { isOnlineOnce } from '@shared/lib/network'
 import { getCurrentUserId } from '@shared/session/session'
+import { showAppToast } from '@shared/ui/toast/AppToast'
 import {
   buildAnswersForApi,
   extractStatus,
@@ -199,6 +206,8 @@ async function buildDeltaPlan(
 ): Promise<DeltaPlan | null | 'drop' | 'no-create'> {
   const snapshot = await sqliteSubmissionRepo.getById(submissionId)
   if (!snapshot || snapshot.pipeline !== 'v2' || !snapshot.auditId) return 'drop'
+  // En revisión o borrada en el server: lo local se conserva pero no se envía más
+  if (snapshot.status === 'locked' || (await guardDeletedOnServer(snapshot))) return 'drop'
   // Sin versión confirmada el create todavía no se aplicó
   if (typeof snapshot.serverVersion !== 'number') return 'no-create'
 
@@ -282,6 +291,76 @@ async function commitDelta(
   })
 }
 
+/**
+ * El backend rechazó el PATCH con 400. Se consulta el estado real de la auditoría:
+ * - Ya en revisión (`draft_report_in_review` / `completed` / `final_report_sent_to_client`): el
+ *   submit se aplicó en una corrida anterior aunque el teléfono no recibió el ack. La submission
+ *   queda `locked` (datos locales conservados, fuera de la cola) en lugar de `failed`.
+ * - Borrada en el servidor (`deleted`, p. ej. desde la web): queda `failed` con `audit_deleted`, sin
+ *   Retry; el auditor sólo puede descartarla. Se guarda `server_status` para que ningún item la reenvíe.
+ * - El GET falla con un error recuperable (red / 5xx / 401 / 403 / 429 / 408) → 'retry'.
+ * - Cualquier otro caso (sigue editable, otro estado, 404) es un rechazo real → `failed`.
+ */
+async function resolveRejectedDelta(
+  submissionId: string,
+  plan: DeltaPlan,
+  err: unknown,
+): Promise<DeltaResult> {
+  const { auditId } = plan
+  let remote: RemoteAuditResponse | undefined
+  try {
+    remote = await request<RemoteAuditResponse | undefined>({
+      method: 'GET',
+      url: `/audits/${encodeURIComponent(auditId)}`,
+    })
+  } catch (getErr) {
+    const getStatus = extractStatus(getErr)
+    if (getStatus !== 404 && isRecoverableStatus(getStatus)) return 'retry'
+  }
+  const remoteStatus = readStatus(remote)
+
+  if (remoteStatus && isAuditUnderReview(remoteStatus)) {
+    if (__DEV__) console.warn('[syncAuditDeltas] 400: auditoría en revisión, locked', remoteStatus)
+    await sqliteSubmissionRepo.markStatus(
+      submissionId,
+      'locked',
+      JSON.stringify({
+        status: 400,
+        error: 'audit_under_review',
+        message: 'This audit is already under review. Your latest changes were kept but not sent.',
+      }),
+    )
+    // Versión real del server (la del plan es la que rechazó); sin ella, la última conocida
+    await sqliteSubmissionRepo.markServerState(submissionId, {
+      serverVersion: readVersion(remote) ?? plan.body.version,
+      serverStatus: remoteStatus,
+    })
+    await sqliteOutboxRepo.markFailedBySubmissionId(submissionId, 'audit_under_review')
+    notifyFailedAuditsChanged()
+    showAppToast({
+      type: 'error',
+      title: 'Audit under review',
+      message: 'This audit is already under review. Your latest changes were kept but not sent.',
+    })
+    return 'drop'
+  }
+
+  if (isAuditDeleted(remoteStatus)) {
+    if (__DEV__) console.warn('[syncAuditDeltas] 400: auditoría borrada en el servidor', auditId)
+    await markAuditDeletedOnServer(submissionId)
+    showAppToast({
+      type: 'info',
+      title: 'Audit deleted on the server',
+      message: 'It can no longer be synced. You can remove it from this device.',
+    })
+    return 'drop'
+  }
+
+  if (__DEV__) console.warn('[syncAuditDeltas] fail (400)', remoteStatus, err)
+  await failSubmission(submissionId, err)
+  return 'fail'
+}
+
 async function fetchRemoteVersion(auditId: string): Promise<number | null> {
   const remote = await request<RemoteAuditResponse | undefined>({
     method: 'GET',
@@ -351,6 +430,8 @@ export async function syncAuditDeltas(submissionId: string): Promise<DeltaResult
         await sqliteSubmissionRepo.markServerState(submissionId, { serverVersion })
         continue
       }
+
+      if (status === 400) return resolveRejectedDelta(submissionId, plan, err)
 
       // 404: el create todavía no existe en el server
       if (status === 404 || isRecoverableStatus(status)) {

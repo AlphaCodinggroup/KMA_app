@@ -48,7 +48,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     name: 'KMA_app',
     slug: 'kma_app',
     scheme: 'kma',
-    version: '1.1.1',
+    version: '1.1.2',
     orientation: 'portrait',
     icon: './assets/icon.png',
     userInterfaceStyle: 'light',

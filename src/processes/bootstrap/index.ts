@@ -10,6 +10,8 @@ import { SyncService, type OutboxRepo, type OutboxItem } from '@processes/sync/S
 import { sqliteOutboxRepo } from '@core/repos/sqliteOutboxRepo'
 import { sqliteSubmissionRepo } from '@core/repos/sqliteSubmissionRepo'
 import type { SubmissionSnapshot } from '@entities/submission/ports'
+import { isAuditDeleted } from '@entities/audit/lib/status'
+import { guardDeletedOnServer } from '@processes/sync/auditDeletedOnServer'
 import { extractPhotoArray, photoUriOf } from '@entities/submission/lib/photos'
 import {
   createRemoteAuditDraft,
@@ -98,6 +100,8 @@ async function handleAuditCreateItem(
 
   const snapshot = await sqliteSubmissionRepo.getById(submissionId)
   if (!snapshot || snapshot.pipeline !== 'v2' || !snapshot.auditId) return 'drop'
+  // En revisión o borrada en el server (delta rechazado con 400): no se envía nada más
+  if (snapshot.status === 'locked' || (await guardDeletedOnServer(snapshot))) return 'drop'
 
   try {
     return await createRemoteAuditDraft(snapshot)
@@ -194,6 +198,8 @@ async function handleAuditSubmitItem(
 
   const snapshot = await sqliteSubmissionRepo.getById(submissionId)
   if (!snapshot || snapshot.pipeline !== 'v2' || !snapshot.auditId) return 'drop'
+  // En revisión o borrada en el server (delta rechazado con 400): no se envía nada más
+  if (snapshot.status === 'locked' || (await guardDeletedOnServer(snapshot))) return 'drop'
 
   try {
     const result = await submitRemoteAudit(snapshot)
@@ -319,6 +325,10 @@ async function handleOutboxItemFailed(item: OutboxItem, reason: string): Promise
 
   const snapshot = await sqliteSubmissionRepo.getById(submissionId)
   if (!snapshot) return
+  // Confirmada por el backend o en revisión: un item tardío que agotó intentos no la vuelve `failed`
+  if (snapshot.status === 'submitted' || snapshot.status === 'locked') return
+  // Borrada en el servidor: ya está `failed` con su motivo, no se pisa
+  if (isAuditDeleted(snapshot.serverStatus)) return
 
   if (snapshot.status !== 'failed') {
     await sqliteSubmissionRepo.markStatus(
