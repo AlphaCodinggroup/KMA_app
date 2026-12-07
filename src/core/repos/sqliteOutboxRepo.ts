@@ -69,6 +69,7 @@ export const sqliteOutboxRepo: OutboxRepo & {
   enqueueUnique(params: EnqueueParams & { id: string }): Promise<void>
   requeue(id: string): Promise<void>
   requeueBySubmissionId(submissionId: string): Promise<boolean>
+  deleteBySubmissionId(submissionId: string): Promise<void>
   hasSubmissionItem(submissionId: string, endpoint: string): Promise<boolean>
   wakeSubmissionItems(submissionId: string): Promise<void>
   markFailedBySubmissionId(submissionId: string, reason: string): Promise<boolean>
@@ -281,6 +282,13 @@ export const sqliteOutboxRepo: OutboxRepo & {
       [submissionId],
     )
     return res.changes > 0
+  },
+
+  /** Borra todos los items de una submission (create / delta / fotos / submit). */
+  async deleteBySubmissionId(submissionId: string): Promise<void> {
+    await run(`DELETE FROM outbox WHERE json_extract(payload_json, '$.submissionId') = ?`, [
+      submissionId,
+    ])
   },
 
   /**

@@ -1,3 +1,4 @@
+import { isAuditDeleted } from '@entities/audit/lib/status'
 import type { FlowDetail } from '@shared/validation/steps.schema'
 import type { Flow, Step, StepCondition, ConditionalNext } from '@entities/flow/model'
 import type { SubmissionAnswer, SubmissionDraft } from '@entities/submission/model'
@@ -276,6 +277,11 @@ export async function createRemoteAuditDraft(snapshot: SubmissionSnapshot): Prom
  */
 export async function failSubmission(submissionId: string, err: unknown): Promise<void> {
   try {
+    // Ya confirmada por el backend o en revisión: un item tardío no la vuelve `failed`
+    const current = await submissionRepo.getById(submissionId)
+    if (current?.status === 'submitted' || current?.status === 'locked') return
+    // Borrada en el servidor: se conserva ese motivo (es el que explica por qué no se puede enviar)
+    if (isAuditDeleted(current?.serverStatus)) return
     await submissionRepo.markStatus(submissionId, 'failed', buildLastError(err, extractStatus(err)))
     notifyFailedAuditsChanged()
   } catch (markErr) {

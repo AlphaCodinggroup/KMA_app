@@ -1,3 +1,4 @@
+import { guardDeletedOnServer } from '@processes/sync/auditDeletedOnServer'
 import * as FileSystem from 'expo-file-system'
 
 import type { PhotoUpload } from '@entities/photo/model'
@@ -252,6 +253,8 @@ export async function uploadPhotoItem(photoId: string): Promise<PhotoUploadResul
 
   const snapshot = await sqliteSubmissionRepo.getById(photo.submissionId)
   if (!snapshot || snapshot.pipeline !== 'v2' || !snapshot.auditId) return 'drop'
+  // En revisión o borrada en el server: no se sube nada más
+  if (snapshot.status === 'locked' || (await guardDeletedOnServer(snapshot))) return 'drop'
 
   if (photo.status === 'uploaded') {
     await onPhotoUploaded(photo.submissionId)

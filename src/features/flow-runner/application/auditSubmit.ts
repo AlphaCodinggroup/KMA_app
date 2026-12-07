@@ -3,6 +3,7 @@ import { request } from '@core/http/http'
 import { sqliteSubmissionRepo } from '@core/repos/sqliteSubmissionRepo'
 import { sqliteOutboxRepo } from '@core/repos/sqliteOutboxRepo'
 import { triggerOutboxSync } from '@processes/sync/outboxTrigger'
+import { guardDeletedOnServer } from '@processes/sync/auditDeletedOnServer'
 import { isOnlineOnce } from '@shared/lib/network'
 import { showAuditCreatedToast, showAuditProcessingToast } from '@shared/ui/toast/AppToast'
 import type { SubmissionSnapshot } from '@entities/submission/ports'
@@ -80,6 +81,10 @@ async function finishAuditV2(params: FinalizeParams): Promise<boolean> {
  * reencauzar una fila V2 que llegue por el camino v1 (ver `handleAuditSubmissionItem`).
  */
 export async function enqueueAuditSubmitChain(submissionId: string): Promise<void> {
+  // Borrada en el servidor: no se encola nada; queda `failed` para quitarla del teléfono
+  const snapshot = await sqliteSubmissionRepo.getById(submissionId)
+  if (snapshot && (await guardDeletedOnServer(snapshot))) return
+
   // Revive create/delta que hubieran quedado `failed` mientras se editaba
   await sqliteOutboxRepo.requeueBySubmissionId(submissionId)
   // Garantiza un delta en la cola: el submit cuelga de él, así la cadena es create → delta → submit
